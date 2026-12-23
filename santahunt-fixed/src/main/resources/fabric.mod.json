@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "santahunt",
+  "version": "1.0.0",
+  "name": "Santa Hunt",
+  "description": "An AI Santa hunts you until the Ender Dragon dies.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["santahunt.SantaMod"],
+    "client": ["santahunt.client.SantaClient"]
+  },
+  "depends": { "fabricloader": ">=0.20.1", "minecraft": "~26.4", "fabric-api": "*", "java": ">=25" }
+}

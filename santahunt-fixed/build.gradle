@@ -1,0 +1,15 @@
+plugins { id 'net.fabricmc.fabric-loom' version '1.19-SNAPSHOT' }
+
+version = '1.0.0'
+group = 'santahunt'
+
+loom {
+    splitEnvironmentSourceSets()
+    mods { santahunt { sourceSet sourceSets.main; sourceSet sourceSets.client } }
+}
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4.1'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.170.1+26.4.1'
+}
+java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
