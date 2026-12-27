@@ -38,8 +38,12 @@ public class SantaMod implements ModInitializer {
     static boolean active, paused, finished;
     static int deaths;
 
-    private static SantaEntity santa;
-    private static int respawnTimer, awayTimer;
+    /** One Santa per player. */
+    private static class Hunt {
+        SantaEntity santa;
+        int respawnTimer = 100, awayTimer;
+    }
+    private static final Map<UUID, Hunt> HUNTS = new HashMap<>();
     private static EnderDragon dragon;
 
     @Override
@@ -54,11 +58,10 @@ public class SantaMod implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) -> {
             dispatcher.register(Commands.literal("start").executes(c -> {
                 MinecraftServer s = c.getSource().getServer();
-                if (finished) { finished = false; deaths = 0; }
+                if (finished) { finished = false; deaths = 0; removeAll(); }
                 active = true;
                 paused = false;
-                respawnTimer = 100;
-                say(s, "Ho ho ho! Santa is coming. You have 5 seconds...");
+                say(s, "Ho ho ho! One Santa per player is coming...");
                 save(s);
                 return 1;
             }));
@@ -75,25 +78,27 @@ public class SantaMod implements ModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(SantaMod::load);
-        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { save(s); santa = null; dragon = null; });
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { save(s); HUNTS.clear(); dragon = null; });
         ServerTickEvents.END_SERVER_TICK.register(SantaMod::tick);
 
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
-            if (entity == santa && !finished) {
+            if (finished) return;
+            for (Hunt h : HUNTS.values()) {
+                if (entity != h.santa) continue;
                 deaths++;
-                santa.cleanup();
-                santa = null;
-                respawnTimer = 200;
+                h.santa.cleanup();
+                h.santa = null;
+                h.respawnTimer = 200;
                 MinecraftServer s = ((ServerLevel) entity.level()).getServer();
-                say(s, "Santa will be back in 10 seconds, and stronger (level " + deaths + ").");
+                say(s, "A Santa will be back in 10 seconds, and stronger (level " + deaths + ").");
                 save(s);
+                return;
             }
         });
     }
 
     private static void tick(MinecraftServer server) {
         if (!active) return;
-        boolean alive = santa != null && !santa.isRemoved() && santa.isAlive();
 
         if (!finished && dragonDied(server)) {
             escape(server);
@@ -101,29 +106,55 @@ public class SantaMod implements ModInitializer {
         }
         if (finished) return;
 
-        if (alive) santa.setFrozen(paused);
+        for (Hunt h : HUNTS.values()) if (alive(h.santa)) h.santa.setFrozen(paused);
         if (paused) return;
 
-        if (!alive) {
-            santa = null;
-            if (respawnTimer-- > 0) return;
-            ServerPlayer p = closest(server, null);
-            if (p != null) spawnNear(p);
-            return;
-        }
+        // remove the Santas of players who left
+        HUNTS.entrySet().removeIf(e -> {
+            if (server.getPlayerList().getPlayer(e.getKey()) != null) return false;
+            remove(e.getValue());
+            return true;
+        });
 
-        ServerPlayer target = closest(server, santa);
-        santa.target = target;
-        if (target == null) return;
-
-        boolean otherDimension = santa.level() != target.level();
-        boolean tooFar = otherDimension || santa.distanceTo(target) > 48
-                || santa.getY() < santa.level().getMinY() - 5;
-        awayTimer = tooFar ? awayTimer + 1 : 0;
-        if (awayTimer > 60) {   // 3 second grace period
-            spawnNear(target);
-            awayTimer = 0;
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Hunt h = HUNTS.computeIfAbsent(p.getUUID(), id -> new Hunt());
+            if (!p.isAlive() || p.isCreative() || p.isSpectator()) {
+                if (h.santa != null) {
+                    remove(h);
+                    h.respawnTimer = 100;   // 5 seconds of safety after respawning
+                }
+                continue;
+            }
+            if (!alive(h.santa)) {
+                h.santa = null;
+                if (h.respawnTimer-- <= 0) spawnNear(h, p);
+                continue;
+            }
+            h.santa.target = p;
+            boolean tooFar = h.santa.level() != p.level() || h.santa.distanceTo(p) > 48
+                    || h.santa.getY() < h.santa.level().getMinY() - 5;
+            h.awayTimer = tooFar ? h.awayTimer + 1 : 0;
+            if (h.awayTimer > 60) {   // 3 second grace period
+                spawnNear(h, p);
+                h.awayTimer = 0;
+            }
         }
+    }
+
+    private static boolean alive(SantaEntity santa) {
+        return santa != null && !santa.isRemoved() && santa.isAlive();
+    }
+
+    private static void remove(Hunt h) {
+        if (h.santa == null) return;
+        h.santa.cleanup();
+        h.santa.discard();
+        h.santa = null;
+    }
+
+    private static void removeAll() {
+        HUNTS.values().forEach(SantaMod::remove);
+        HUNTS.clear();
     }
 
     private static boolean dragonDied(MinecraftServer server) {
@@ -144,44 +175,29 @@ public class SantaMod implements ModInitializer {
         finished = true;
         paused = false;
         dragon = null;
-        say(server, "The dragon is dead! Santa is running away on his sleigh!");
-        boolean alive = santa != null && !santa.isRemoved() && santa.isAlive();
-        ServerPlayer p = closest(server, alive ? santa : null);
-        if (p == null) p = server.getPlayerList().getPlayers().stream().findFirst().orElse(null);
-        if (p != null) spawnNear(p);   // bring him close so everyone sees him leave
-        if (santa != null) santa.flee();
+        say(server, "The dragon is dead! The Santas are running away on their sleighs!");
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Hunt h = HUNTS.computeIfAbsent(p.getUUID(), id -> new Hunt());
+            spawnNear(h, p);   // bring him close so everyone sees him leave
+            if (h.santa != null) h.santa.flee();
+        }
         save(server);
     }
 
-    /** Closest survival/adventure player. Players in Santa's dimension come first. */
-    private static ServerPlayer closest(MinecraftServer server, SantaEntity from) {
-        ServerPlayer best = null;
-        double bestScore = Double.MAX_VALUE;
-        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (!p.isAlive() || p.isCreative() || p.isSpectator()) continue;
-            double score = from == null ? 0
-                    : from.level() == p.level() ? from.distanceToSqr(p) : 1e18;
-            if (score < bestScore) { bestScore = score; best = p; }
-        }
-        return best;
-    }
-
     /** Moves Santa (or creates him) about 10 blocks from a player, in that player's dimension. */
-    private static void spawnNear(ServerPlayer p) {
+    private static void spawnNear(Hunt h, ServerPlayer p) {
         ServerLevel level = (ServerLevel) p.level();
         BlockPos spot = findSpot(level, p.blockPosition());
-        float health = santa != null && santa.isAlive() ? santa.getHealth() : -1;
-        if (santa != null) {
-            santa.cleanup();
-            santa.discard();
-        }
-        santa = SANTA.create(level, EntitySpawnReason.MOB_SUMMONED);
+        float health = alive(h.santa) ? h.santa.getHealth() : -1;
+        remove(h);
+        SantaEntity santa = SANTA.create(level, EntitySpawnReason.MOB_SUMMONED);
         if (santa == null) return;
         santa.snapTo(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5, 0, 0);
         santa.powerUp(deaths);
         if (health > 0) santa.setHealth(health);
         santa.target = p;
         level.addFreshEntity(santa);
+        h.santa = santa;
     }
 
     private static BlockPos findSpot(ServerLevel level, BlockPos center) {
@@ -224,8 +240,7 @@ public class SantaMod implements ModInitializer {
 
     private static void load(MinecraftServer s) {
         Properties p = new Properties();
-        santa = null;
-        respawnTimer = 100;
+        HUNTS.clear();
         try (InputStream in = Files.newInputStream(file(s))) {
             p.load(in);
         } catch (IOException ignored) { }
