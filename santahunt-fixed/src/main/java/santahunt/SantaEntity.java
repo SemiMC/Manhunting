@@ -24,9 +24,11 @@ import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 
 public class SantaEntity extends PathfinderMob {
-    /** Player sprint speed is about 0.281 blocks per tick. This is 95% of it. */
-    private static final double RUN = 0.266;
-    private static final double BOAT_SPEED = 0.38;
+    // Blocks per tick. Each is about 90% of what a player does.
+    private static final double RUN = 0.253;        // sprinting
+    private static final double SWIM = 0.177;       // sprint swimming
+    private static final double LAVA_SWIM = 0.036;  // wading through lava
+    private static final double BOAT_SPEED = 0.4;   // boat drag takes 10%, leaving 0.36
 
     ServerPlayer target;
     private Path path;
@@ -50,7 +52,7 @@ public class SantaEntity extends PathfinderMob {
                 .add(Attributes.MAX_HEALTH, 40)      // 20 hearts
                 .add(Attributes.ATTACK_DAMAGE, 3)
                 .add(Attributes.MOVEMENT_SPEED, 0.3)
-                .add(Attributes.FOLLOW_RANGE, 64);
+                .add(Attributes.FOLLOW_RANGE, 100);
     }
 
     /** A little more damage and armour for every death, with a cap. */
@@ -160,15 +162,33 @@ public class SantaEntity extends PathfinderMob {
             if (solid(level, ahead.above())) { mine(level, ahead.above()); return; }
             if (solid(level, ahead) && (dy < 0.5 || solid(level, ahead.above(2)))) { mine(level, ahead); return; }
             // bridge over gaps
-            if (onGround() && dy > -3 && !solid(level, ahead.below()) && !solid(level, ahead.below(2))
-                    && !solid(level, ahead.below(3))) place(level, ahead.below());
+            // but never over water or lava: he swims those like a player
+            if (onGround() && !isInWater() && !isInLava() && dy > -3 && !solid(level, ahead.below())
+                    && !solid(level, ahead.below(2)) && !solid(level, ahead.below(3))
+                    && !fluidBelow(level, ahead)) place(level, ahead.below());
         }
 
         double y = getDeltaMovement().y;
-        if (isInWater() || isInLava()) y = dy > -1 ? 0.12 : -0.05;
-        else if (onGround() && (horizontalCollision || goal.y > getY() + 0.6)) y = 0.42;
-        setDeltaMovement(d.x * RUN, y, d.z * RUN);
+        // soul sand and honey slow him by about as much as they slow a player
+        double speed = RUN * 0.454 / (1 - 0.546 * getBlockSpeedFactor());
+        if (isInLava()) {
+            speed = LAVA_SWIM;
+            y = horizontalCollision ? 0.3 : dy > -1 ? 0.05 : -0.04;
+        } else if (isInWater()) {
+            speed = SWIM;
+            y = horizontalCollision ? 0.3 : dy > -1 ? 0.12 : -0.05;
+        } else if (onGround() && (horizontalCollision || goal.y > getY() + 0.6)) {
+            y = 0.42;
+        }
+        setDeltaMovement(d.x * speed, y, d.z * speed);
         setYRot((float) (Math.toDegrees(Math.atan2(d.z, d.x)) - 90));
+    }
+
+    private boolean fluidBelow(ServerLevel level, BlockPos pos) {
+        for (int i = 1; i <= 8; i++) {
+            if (!level.getFluidState(pos.below(i)).isEmpty()) return true;
+        }
+        return false;
     }
 
     private void startPillar(ServerLevel level) {
@@ -216,7 +236,7 @@ public class SantaEntity extends PathfinderMob {
 
     /** Water bucket MLG in the Overworld, boat clutch in the Nether and End. */
     private boolean clutch(ServerLevel level) {
-        if (onGround() || isInWater()) { clutchRolled = false; return false; }
+        if (onGround() || isInWater() || isInLava()) { clutchRolled = false; return false; }
         if (fallDistance < 4 || getDeltaMovement().y >= 0) return false;
         int reach = (int) Math.ceil(-getDeltaMovement().y) + 2;
         BlockPos feet = blockPosition();

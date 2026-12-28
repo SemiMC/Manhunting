@@ -41,7 +41,7 @@ public class SantaMod implements ModInitializer {
     /** One Santa per player. */
     private static class Hunt {
         SantaEntity santa;
-        int respawnTimer = 100, awayTimer;
+        int respawnTimer = 100, awayTimer, lonelyTimer;
     }
     private static final Map<UUID, Hunt> HUNTS = new HashMap<>();
     private static EnderDragon dragon;
@@ -123,20 +123,26 @@ public class SantaMod implements ModInitializer {
                     remove(h);
                     h.respawnTimer = 100;   // 5 seconds of safety after respawning
                 }
+                h.lonelyTimer = 0;
                 continue;
             }
             if (!alive(h.santa)) {
                 h.santa = null;
-                if (h.respawnTimer-- <= 0) spawnNear(h, p);
+                h.lonelyTimer++;
+                if (h.respawnTimer-- <= 0 || h.lonelyTimer >= 6000) spawnNear(h, p);
                 continue;
             }
             h.santa.target = p;
-            boolean tooFar = h.santa.level() != p.level() || h.santa.distanceTo(p) > 48
+            boolean tooFar = h.santa.level() != p.level() || h.santa.distanceTo(p) > 85
                     || h.santa.getY() < h.santa.level().getMinY() - 5;
             h.awayTimer = tooFar ? h.awayTimer + 1 : 0;
-            if (h.awayTimer > 60) {   // 3 second grace period
+            // backup: no Santa within 48 blocks for 5 minutes
+            boolean near = h.santa.level() == p.level() && h.santa.distanceTo(p) <= 48;
+            h.lonelyTimer = near ? 0 : h.lonelyTimer + 1;
+            if (h.awayTimer > 60 || h.lonelyTimer >= 6000) {   // 3 second grace period
                 spawnNear(h, p);
                 h.awayTimer = 0;
+                h.lonelyTimer = 0;
             }
         }
     }
@@ -184,10 +190,10 @@ public class SantaMod implements ModInitializer {
         save(server);
     }
 
-    /** Moves Santa (or creates him) about 10 blocks from a player, in that player's dimension. */
+    /** Moves Santa (or creates him) behind a player, in that player's dimension. */
     private static void spawnNear(Hunt h, ServerPlayer p) {
         ServerLevel level = (ServerLevel) p.level();
-        BlockPos spot = findSpot(level, p.blockPosition());
+        BlockPos spot = findSpot(p);
         float health = alive(h.santa) ? h.santa.getHealth() : -1;
         remove(h);
         SantaEntity santa = SANTA.create(level, EntitySpawnReason.MOB_SUMMONED);
@@ -200,18 +206,24 @@ public class SantaMod implements ModInitializer {
         h.santa = santa;
     }
 
-    private static BlockPos findSpot(ServerLevel level, BlockPos center) {
-        double start = Math.random() * Math.PI * 2;
-        for (int i = 0; i < 16; i++) {
-            double a = start + i * Math.PI / 8;
-            BlockPos base = center.offset((int) Math.round(Math.cos(a) * 10), 0, (int) Math.round(Math.sin(a) * 10));
-            for (int dy = 5; dy >= -8; dy--) {
+    /** A spot 16 to 24 blocks away, behind the player or to the back left or right. */
+    private static BlockPos findSpot(ServerPlayer p) {
+        ServerLevel level = (ServerLevel) p.level();
+        BlockPos center = p.blockPosition();
+        for (int i = 0; i < 24; i++) {
+            double a = Math.toRadians(p.getYRot() + 180 + Math.random() * 140 - 70);
+            double r = 16 + Math.random() * 8;
+            BlockPos base = center.offset((int) Math.round(-Math.sin(a) * r), 0, (int) Math.round(Math.cos(a) * r));
+            for (int dy = 8; dy >= -12; dy--) {
                 BlockPos pos = base.above(dy);
                 if (level.getBlockState(pos).isAir() && level.getBlockState(pos.above()).isAir()
-                        && !level.getBlockState(pos.below()).isAir()) return pos;
+                        && !level.getBlockState(pos.below()).isAir()
+                        && level.getFluidState(pos.below()).isEmpty()) return pos;
             }
         }
-        BlockPos fallback = center.offset(10, 0, 0);
+        double behind = Math.toRadians(p.getYRot() + 180);
+        BlockPos fallback = center.offset((int) Math.round(-Math.sin(behind) * 20), 0,
+                (int) Math.round(Math.cos(behind) * 20));
         if (level.getBlockState(fallback.below()).isAir())
             level.setBlockAndUpdate(fallback.below(), Blocks.SNOW_BLOCK.defaultBlockState());
         return fallback;
