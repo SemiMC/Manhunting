@@ -26,7 +26,8 @@ import net.minecraft.world.phys.Vec3;
 public class SantaEntity extends PathfinderMob {
     // Blocks per tick. Each is about 90% of what a player does.
     private static final double RUN = 0.253;        // sprinting
-    private static final double SWIM = 0.177;       // sprint swimming
+    private static final double SWIM = 0.099;       // swimming
+    private static final double SPRINT_SWIM = 0.176; // when the player sprint swims
     private static final double LAVA_SWIM = 0.036;  // wading through lava
     private static final double BOAT_SPEED = 0.4;   // boat drag takes 10%, leaving 0.36
 
@@ -171,12 +172,17 @@ public class SantaEntity extends PathfinderMob {
         double y = getDeltaMovement().y;
         // soul sand and honey slow him by about as much as they slow a player
         double speed = RUN * 0.454 / (1 - 0.546 * getBlockSpeedFactor());
+        boolean wet = !isInLava() && (isInWater()
+                || !onGround() && !level.getFluidState(blockPosition().below()).isEmpty());
+        setPose(wet ? Pose.SWIMMING : Pose.STANDING);   // swimming arm strokes
         if (isInLava()) {
             speed = LAVA_SWIM;
             y = horizontalCollision ? 0.3 : dy > -1 ? 0.05 : -0.04;
-        } else if (isInWater()) {
-            speed = SWIM;
-            y = horizontalCollision ? 0.3 : dy > -1 ? 0.12 : -0.05;
+        } else if (wet) {
+            speed = target.isSwimming() ? SPRINT_SWIM : SWIM;
+            // stay chest deep instead of skimming along the surface
+            boolean deep = !level.getFluidState(BlockPos.containing(getX(), getY() + 1.0, getZ())).isEmpty();
+            y = horizontalCollision ? 0.3 : deep && dy > -1 ? 0.04 : -0.08;
         } else if (onGround() && (horizontalCollision || goal.y > getY() + 0.6)) {
             y = 0.42;
         }
@@ -279,11 +285,11 @@ public class SantaEntity extends PathfinderMob {
         setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_PICKAXE));
     }
 
-    /** Takes a boat when the player is in one, or for long swims. */
+    /** Takes a boat only when the player is in one. */
     private boolean useBoat(ServerLevel level) {
         Entity ride = target.getVehicle();
         boolean targetBoating = ride != null && ride.getType().toString().matches(".*(boat|raft).*");
-        boolean wanted = distanceTo(target) > 3 && (targetBoating || distanceTo(target) > 10);
+        boolean wanted = targetBoating && distanceTo(target) > 3;   // only if the player boats
         boolean onWater = !level.getFluidState(blockPosition()).isEmpty()
                 && level.getBlockState(blockPosition()).is(Blocks.WATER)
                 || boat != null && level.getBlockState(boat.blockPosition().below()).is(Blocks.WATER)
